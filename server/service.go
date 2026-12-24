@@ -228,7 +228,9 @@ func (s *Service) resolveChallenge(ctx context.Context, req *V1Request, method s
 			return nil, "", err
 		}
 	} else {
-		cfg := s.runtimeBrowserConfig()
+		// Only a configured user agent may reach the launch arguments, never the
+		// cached one: see the note in sessionStore.create.
+		cfg := cfg.withDefaults()
 		proxy := req.Proxy
 		if proxy == nil {
 			proxy = cfg.DefaultProxy
@@ -330,12 +332,6 @@ func (s *Service) peekUserAgent() string {
 	s.userAgentMu.Lock()
 	defer s.userAgentMu.Unlock()
 	return s.userAgent
-}
-
-func (s *Service) runtimeBrowserConfig() Config {
-	cfg := s.currentConfig().withDefaults()
-	cfg.StartupUserAgent = s.peekUserAgent()
-	return cfg
 }
 
 func (s *Service) storeUserAgent(value string) {

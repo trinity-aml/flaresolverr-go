@@ -87,3 +87,40 @@ func TestAnExplicitStartupUserAgentIsStillHonoured(t *testing.T) {
 		t.Errorf("explicit StartupUserAgent did not reach the browser: got %q, want %q", configs[0].StartupUserAgent, want)
 	}
 }
+
+// TestRequestsWithoutASessionLaunchWithTheConfiguredUserAgent covers the other
+// place that starts browsers. The fix in the session store left it alone: a
+// request without a session still got the cached UA as its StartupUserAgent, so
+// every such request but the first carried the flag, and an explicit setting was
+// replaced by whatever the first browser had reported.
+func TestRequestsWithoutASessionLaunchWithTheConfiguredUserAgent(t *testing.T) {
+	for name, want := range map[string]string{
+		"nothing configured": "",
+		"explicit setting":   "Mozilla/5.0 (X11; Linux x86_64) TestAgent/1.0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			factory := &cfgRecordingFactory{}
+			service := newService(Config{StartupUserAgent: want}, factory)
+			t.Cleanup(func() { _ = service.Close() })
+
+			for range 3 {
+				request := &V1Request{Cmd: "request.get", URL: "https://example.com/"}
+				if res, status := service.ControllerV1(context.Background(), request); status != 200 {
+					t.Fatalf("status %d: %s", status, res.Message)
+				}
+				// Mimic the real pipeline, which caches the UA off the first browser.
+				service.storeUserAgent("fake-ua")
+			}
+
+			configs := factory.configs()
+			if len(configs) != 3 {
+				t.Fatalf("expected a browser per request, got %d", len(configs))
+			}
+			for i, cfg := range configs {
+				if cfg.StartupUserAgent != want {
+					t.Errorf("browser %d was launched with StartupUserAgent=%q, want %q", i+1, cfg.StartupUserAgent, want)
+				}
+			}
+		})
+	}
+}
