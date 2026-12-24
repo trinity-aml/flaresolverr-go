@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,30 @@ func TestIsChallengeIframeTarget(t *testing.T) {
 				t.Errorf("IsChallengeIframeTarget(%+v) = %v, want %v", tc.target, got, tc.want)
 			}
 		})
+	}
+}
+
+// In a language written from right to left the widget is mirrored: its checkbox
+// is on the right, and the left side holds Cloudflare's links.
+func TestClickPointsFollowTheDirectionOfTheWidget(t *testing.T) {
+	targets := []ClickTarget{
+		{Kind: "iframe", Left: 100, Top: 200, Width: 300, Height: 65},
+		{Kind: "input", Left: 10, Top: 10, Width: 20, Height: 20},
+	}
+	want := []Point{{X: 142, Y: 232.5}, {X: 250, Y: 232.5}, {X: 199, Y: 232.5}}
+	if got := ClickPointsForTarget(targets[0]); !slices.Equal(got, want) {
+		t.Errorf("points = %v, want %v", got, want)
+	}
+
+	checkbox := ClickPointsForTarget(targets[1])
+	MarkMirrored(targets)
+	want = []Point{{X: 358, Y: 232.5}, {X: 250, Y: 232.5}, {X: 301, Y: 232.5}}
+	if got := ClickPointsForTarget(targets[0]); !slices.Equal(got, want) {
+		t.Errorf("mirrored points = %v, want %v", got, want)
+	}
+	// The checkbox itself is clicked where it is.
+	if got := ClickPointsForTarget(targets[1]); !slices.Equal(got, checkbox) {
+		t.Errorf("checkbox points = %v, want %v", got, checkbox)
 	}
 }
 

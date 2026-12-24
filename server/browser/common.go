@@ -122,6 +122,9 @@ type ClickTarget struct {
 	Width       float64 `json:"width"`
 	Height      float64 `json:"height"`
 	Visible     bool    `json:"visible"`
+	// Mirrored is set on iframes when the browser's language is written from
+	// right to left; see RightToLeftScript.
+	Mirrored bool `json:"-"`
 }
 
 type Point struct {
@@ -498,6 +501,17 @@ func ChallengeAutoWaitDuration(relevant []ClickTarget) time.Duration {
 	return time.Second
 }
 
+// MarkMirrored records on every iframe that its contents are laid out from right
+// to left.
+func MarkMirrored(targets []ClickTarget) {
+	for i := range targets {
+		targets[i].Mirrored = targets[i].Kind == "iframe"
+	}
+}
+
+// ClickPointsForTarget lists where to click a target, in order. The checkbox of
+// a challenge iframe sits near its left edge, or near the right one when the
+// iframe is mirrored — then the left side holds Cloudflare's logo and links.
 func ClickPointsForTarget(target ClickTarget) []Point {
 	left := target.Left
 	top := target.Top
@@ -512,12 +526,16 @@ func ClickPointsForTarget(target ClickTarget) []Point {
 		}
 	}
 
-	leftBias := left + min(max(width*0.2, 18), 42)
-	verticalCenter := top + height/2
+	fromEdge := func(distance float64) float64 {
+		if target.Mirrored {
+			return left + width - distance
+		}
+		return left + distance
+	}
 	return []Point{
-		{X: leftBias, Y: verticalCenter},
+		{X: fromEdge(min(max(width*0.2, 18), 42)), Y: center.Y},
 		center,
-		{X: left + min(max(width*0.33, 28), max(width-10, 10)), Y: top + min(max(height*0.5, 18), max(height-6, 6))},
+		{X: fromEdge(min(max(width*0.33, 28), max(width-10, 10))), Y: top + min(max(height*0.5, 18), max(height-6, 6))},
 	}
 }
 

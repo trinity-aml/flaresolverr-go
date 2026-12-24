@@ -1352,6 +1352,11 @@ func (b *webDriverBrowser) clickTargets(ctx context.Context) ([]clickTarget, err
 			}
 		}
 	}
+	if slices.ContainsFunc(targets, browserpkg.IsChallengeIframeTarget) {
+		if mirrored, err := b.sess.ExecuteBool(ctx, browserpkg.RightToLeftScript); err == nil && mirrored {
+			browserpkg.MarkMirrored(targets)
+		}
+	}
 	return targets, nil
 }
 

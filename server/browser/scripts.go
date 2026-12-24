@@ -175,6 +175,11 @@ const ActiveElementScript = `(() => {
 // HasFocusScript reports whether the document currently holds focus.
 const HasFocusScript = `document.hasFocus ? document.hasFocus() : true`
 
+// RightToLeftScript reports whether Cloudflare draws its widget mirrored. The
+// widget takes the browser's language, and these are the ones written from right
+// to left that Cloudflare has a translation for.
+const RightToLeftScript = `/^(ar|fa|he)\b/.test(navigator.language)`
+
 // DocumentReadyScript reports whether the page has finished parsing.
 //
 // document.body is checked alongside readyState because a navigation that has

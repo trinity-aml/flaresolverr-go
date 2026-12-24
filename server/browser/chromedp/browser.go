@@ -1059,6 +1059,12 @@ func (b *chromedpBrowser) clickTargets(ctx context.Context) ([]clickTarget, erro
 			}
 		}
 	}
+	if slices.ContainsFunc(targets, browserpkg.IsChallengeIframeTarget) {
+		var mirrored bool
+		if err := chromedp.Run(ctx, chromedp.Evaluate(browserpkg.RightToLeftScript, &mirrored)); err == nil && mirrored {
+			browserpkg.MarkMirrored(targets)
+		}
+	}
 	return targets, nil
 }
 
