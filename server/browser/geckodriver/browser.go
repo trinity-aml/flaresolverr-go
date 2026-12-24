@@ -411,7 +411,8 @@ func (b *geckoBrowser) firefoxPrefs() map[string]any {
 		prefs["permissions.default.image"] = 2
 		prefs["media.autoplay.default"] = 5
 	}
-	if lang := strings.TrimSpace(os.Getenv("LANG")); lang != "" {
+	// Normalised, never the raw $LANG — see browser.AcceptLanguageFromLocale.
+	if lang := browserpkg.AcceptLanguageFromLocale(os.Getenv("LANG")); lang != "" {
 		prefs["intl.accept_languages"] = lang
 	}
 	if b.proxy != nil && strings.TrimSpace(b.proxy.URL) != "" {

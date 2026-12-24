@@ -78,7 +78,7 @@ func TestTheFallbackIsUsedOnlyWhenTheLocaleSaysNothing(t *testing.T) {
 	}
 }
 
-// Both backends, and both the command line and the CDP override, must go
+// Every backend, and both the command line and the CDP override, must go
 // through the helper. The CDP one is the easier to forget and the more
 // damaging: `acceptLanguage` on setUserAgentOverride is also what
 // `navigator.language` and `navigator.languages` report to the page, so a raw
@@ -87,6 +87,7 @@ func TestNoBackendPassesTheRawLocaleToTheBrowser(t *testing.T) {
 	for _, path := range []string{
 		"webdriver/browser.go",
 		"chromedp/browser.go",
+		"geckodriver/browser.go",
 	} {
 		src, err := os.ReadFile(path)
 		if err != nil {
