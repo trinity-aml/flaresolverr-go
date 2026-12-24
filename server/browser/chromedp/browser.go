@@ -184,6 +184,11 @@ func (b *chromedpBrowser) execAllocatorOptions(ctx context.Context) ([]chromedp.
 		chromedp.Flag("enable-blink-features", "FakeShadowRoot"),
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("start-maximized", true),
+		// The window is placed off-screen below. Chrome counts such a window as
+		// covered: its pages are hidden, draw nothing and never answer a mouse
+		// event, so no click ever reached a checkbox. chromedriver adds this
+		// flag by itself, which is why only this backend needs it here.
+		chromedp.Flag("disable-backgrounding-occluded-windows", true),
 		chromedp.Env(env...),
 	}
 

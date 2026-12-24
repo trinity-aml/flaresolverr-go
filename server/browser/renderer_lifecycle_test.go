@@ -54,6 +54,18 @@ func TestBothBackendsCapTheRendererCount(t *testing.T) {
 	}
 }
 
+// Nothing else in this backend shows that the flag is missing: passive
+// challenges still clear, and only those that need a click time out.
+func TestChromedpKeepsItsOffScreenPagesVisible(t *testing.T) {
+	src, err := os.ReadFile(filepath.Clean("chromedp/browser.go"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !strings.Contains(string(src), `chromedp.Flag("disable-backgrounding-occluded-windows", true)`) {
+		t.Error("the off-screen window counts as covered again: its pages are hidden and clicks do nothing")
+	}
+}
+
 // The sweep is what actually fixes the leak; the zygote and the cap only
 // slowed it. Guard that it is still wired into the request path, that it runs
 // on the error path too (a failed solve is when a stray tab is most likely),
