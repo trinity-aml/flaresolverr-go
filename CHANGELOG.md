@@ -6,6 +6,15 @@
 
 ### Исправлено
 
+- **WebRTC выдавал настоящий IP в обход прокси.** Он работает по UDP, а `--proxy-server` и прокси
+  Firefox на UDP не действуют, поэтому любая страница могла узнать адрес через STUN-сервер. Замерено
+  на Chrome 159 и Camoufox с локальным STUN-сервером: до исправления 5–6 пакетов мимо прокси, после —
+  ни одного. Chrome получает `--webrtc-ip-handling-policy=disable_non_proxied_udp` (похожий
+  `--force-webrtc-ip-handling-policy` не действует), Firefox — `media.peerconnection.ice.proxy_only`.
+  Без прокси ничего не меняется.
+- **Бэкенд `geckodriver` на любой ответ сайта сообщал код 200.** Теперь код берётся из
+  `performance.getEntriesByType('navigation')`, и 404 или 503 доходят до клиента. Заголовков ответа
+  этот бэкенд по-прежнему не отдаёт.
 - **Запросы без `session` проходили Cloudflare только один раз за жизнь процесса.** Прошлое
   исправление убрало закэшированный user agent из запуска сессий, но `runtimeBrowserConfig`
   по-прежнему подставлял его в `StartupUserAgent` запросов без сессии, и каждый браузер, кроме

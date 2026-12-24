@@ -182,6 +182,10 @@ const HasFocusScript = `document.hasFocus ? document.hasFocus() : true`
 // "complete" — which is exactly the state right after a challenge clears.
 const DocumentReadyScript = `document.readyState === 'complete' && !!document.body`
 
+// ResponseStatusScript is the HTTP status of the document, or 0 if the browser
+// does not tell.
+const ResponseStatusScript = `performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0`
+
 // ChallengeMarkerScript reports whether Cloudflare's challenge runtime is on
 // the page, by the one name that is neither translated nor obfuscated:
 // `window._cf_chl_opt`, the config object the challenge script declares for

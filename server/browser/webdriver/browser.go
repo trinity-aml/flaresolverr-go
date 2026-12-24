@@ -510,6 +510,7 @@ func (b *webDriverBrowser) chromeArgs() []string {
 	// now supplied over CDP instead; see enableProxyAuth.
 	if b.proxy != nil && strings.TrimSpace(b.proxy.URL) != "" {
 		args = append(args, "--proxy-server="+b.proxy.URL)
+		args = append(args, "--"+browserpkg.WebRTCPolicyFlag+"="+browserpkg.WebRTCProxiedOnly)
 	}
 	args = append(args, splitChromeArgs(os.Getenv("CHROME_ARGS"))...)
 	return args

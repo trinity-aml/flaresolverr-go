@@ -209,6 +209,7 @@ func (b *chromedpBrowser) execAllocatorOptions(ctx context.Context) ([]chromedp.
 	}
 	if b.proxy != nil && b.proxy.URL != "" {
 		opts = append(opts, chromedp.Flag("proxy-server", b.proxy.URL))
+		opts = append(opts, chromedp.Flag(browserpkg.WebRTCPolicyFlag, browserpkg.WebRTCProxiedOnly))
 	}
 	opts = append(opts, parseChromeArgs(os.Getenv("CHROME_ARGS"))...)
 

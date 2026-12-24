@@ -414,6 +414,11 @@ func (b *geckoBrowser) firefoxPrefs() map[string]any {
 	if lang := strings.TrimSpace(os.Getenv("LANG")); lang != "" {
 		prefs["intl.accept_languages"] = lang
 	}
+	if b.proxy != nil && strings.TrimSpace(b.proxy.URL) != "" {
+		// WebRTC goes over UDP, past the proxy, and would tell any page the real
+		// IP. See browser.WebRTCPolicyFlag for the Chrome side.
+		prefs["media.peerconnection.ice.proxy_only"] = true
+	}
 	return prefs
 }
 
@@ -479,10 +484,18 @@ func (b *geckoBrowser) DocumentReady(ctx context.Context) (bool, error) {
 	return b.sess.ExecuteBool(ctx, browserpkg.DocumentReadyScript)
 }
 
-// DocumentResponse returns a zero value: geckodriver exposes no cheap way to
-// read the real HTTP status, so the pipeline keeps its 200 default.
-func (b *geckoBrowser) DocumentResponse(context.Context, string) (documentResponse, error) {
-	return documentResponse{}, nil
+// DocumentResponse reports the status only; geckodriver has no way to read the
+// headers. If the page does not tell its status, the pipeline keeps 200.
+func (b *geckoBrowser) DocumentResponse(ctx context.Context, currentURL string) (documentResponse, error) {
+	raw, err := b.sess.Execute(ctx, browserpkg.ResponseStatusScript)
+	if err != nil {
+		return documentResponse{}, err
+	}
+	var status int
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return documentResponse{}, fmt.Errorf("read response status: %w", err)
+	}
+	return documentResponse{URL: currentURL, Status: status}, nil
 }
 
 // ApplyTurnstileToken keeps this backend's own two-stage strategy: Managed
