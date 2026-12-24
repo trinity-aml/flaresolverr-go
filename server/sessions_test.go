@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	browserpkg "github.com/trinity-aml/flaresolverr-go/server/browser"
 )
 
 // fakeBrowser records whether it was closed, so tests can assert that no
@@ -15,12 +17,35 @@ type fakeBrowser struct {
 	mu       sync.Mutex
 	closed   int
 	closeErr error
+	requests []browserRequest
+	// solveTime is how long it takes to come back with cookies.
+	solveTime time.Duration
+	cookies   []Cookie
 }
 
 func (f *fakeBrowser) UserAgent(context.Context) (string, error) { return "fake-ua", nil }
 
-func (f *fakeBrowser) Resolve(context.Context, browserRequest) (*browserResult, error) {
-	return &browserResult{}, nil
+func (f *fakeBrowser) Resolve(ctx context.Context, req browserRequest) (*browserResult, error) {
+	f.mu.Lock()
+	f.requests = append(f.requests, req)
+	f.mu.Unlock()
+	if err := browserpkg.SleepContext(ctx, f.solveTime); err != nil {
+		return nil, err
+	}
+	return &browserResult{
+		Result:  &ChallengeResolutionResult{URL: req.URL, Status: 200, UserAgent: "fake-ua", Cookies: f.cookies},
+		Message: "Challenge solved!",
+	}, nil
+}
+
+func (f *fakeBrowser) request(t *testing.T) browserRequest {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) == 0 {
+		t.Fatal("the browser got no request")
+	}
+	return f.requests[0]
 }
 
 func (f *fakeBrowser) Close() error {
@@ -45,9 +70,14 @@ type fakeFactory struct {
 	err      error
 	inFlight atomic.Int32
 	maxSeen  atomic.Int32
+
+	// solveTime and cookies are for its browsers, proxies what they got.
+	solveTime time.Duration
+	cookies   []Cookie
+	proxies   []*Proxy
 }
 
-func (f *fakeFactory) New(ctx context.Context, _ Config, _ *Proxy) (browserClient, error) {
+func (f *fakeFactory) New(ctx context.Context, _ Config, proxy *Proxy) (browserClient, error) {
 	n := f.inFlight.Add(1)
 	for {
 		seen := f.maxSeen.Load()
@@ -68,9 +98,10 @@ func (f *fakeFactory) New(ctx context.Context, _ Config, _ *Proxy) (browserClien
 		return nil, f.err
 	}
 
-	b := &fakeBrowser{}
+	b := &fakeBrowser{solveTime: f.solveTime, cookies: f.cookies}
 	f.mu.Lock()
 	f.created = append(f.created, b)
+	f.proxies = append(f.proxies, proxy)
 	f.mu.Unlock()
 	return b, nil
 }
@@ -313,7 +344,7 @@ func TestSessionStoreGetRecreatesAfterTTL(t *testing.T) {
 	factory := &fakeFactory{}
 	store := newTestStore(factory)
 
-	first, _, err := store.get(context.Background(), "s1", time.Hour)
+	first, _, err := store.get(context.Background(), "s1", nil, time.Hour)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -321,7 +352,7 @@ func TestSessionStoreGetRecreatesAfterTTL(t *testing.T) {
 	// Backdate the session past the TTL.
 	first.createdAt = time.Now().Add(-2 * time.Hour)
 
-	second, _, err := store.get(context.Background(), "s1", time.Hour)
+	second, _, err := store.get(context.Background(), "s1", nil, time.Hour)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -333,17 +364,43 @@ func TestSessionStoreGetRecreatesAfterTTL(t *testing.T) {
 	}
 }
 
+// The replacement used to be started without the proxy of the old session, so its
+// traffic silently left over the real IP. So did a session that a request, and
+// not sessions.create, brought into being.
+func TestSessionStoreGetNeverLosesTheProxy(t *testing.T) {
+	factory := &fakeFactory{}
+	store := newTestStore(factory)
+	proxy, other := &Proxy{URL: "http://one:1"}, &Proxy{URL: "http://two:1"}
+
+	first, _, err := store.get(context.Background(), "s1", proxy, time.Hour)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	first.createdAt = time.Now().Add(-2 * time.Hour)
+	if _, _, err := store.get(context.Background(), "s1", other, time.Hour); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if len(factory.proxies) != 2 {
+		t.Fatalf("%d browsers, want 2", len(factory.proxies))
+	}
+	for i, got := range factory.proxies {
+		if got != proxy {
+			t.Errorf("browser %d got proxy %+v, want that of the session", i, got)
+		}
+	}
+}
+
 func TestSessionStoreGetWithoutTTLKeepsSession(t *testing.T) {
 	factory := &fakeFactory{}
 	store := newTestStore(factory)
 
-	first, _, err := store.get(context.Background(), "s1", 0)
+	first, _, err := store.get(context.Background(), "s1", nil, 0)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
 	first.createdAt = time.Now().Add(-100 * time.Hour)
 
-	second, _, err := store.get(context.Background(), "s1", 0)
+	second, _, err := store.get(context.Background(), "s1", nil, 0)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}

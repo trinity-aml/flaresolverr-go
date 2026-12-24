@@ -2,6 +2,7 @@ package browser
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -63,23 +64,44 @@ func TestTheTagNeverCarriesLocaleOrHeaderSyntax(t *testing.T) {
 	}
 }
 
-func TestTheFallbackIsUsedOnlyWhenTheLocaleSaysNothing(t *testing.T) {
-	t.Setenv("LANG", "ru_RU.UTF-8")
-	if got := BrowserAcceptLanguage("en-US"); got != "ru-RU" {
-		t.Errorf("BrowserAcceptLanguage = %q, want ru-RU — the host's own locale must win", got)
+func TestTheConfiguredLanguageWinsOverTheLocale(t *testing.T) {
+	for _, tc := range []struct{ language, lang, want string }{
+		{"de-DE", "ru_RU.UTF-8", "de-DE"},
+		{"", "ru_RU.UTF-8", "ru-RU"},
+		{"", "C", ""},
+		{"", "", ""},
+		// Refused by the settings page, but init.yaml may contain anything.
+		{"german language", "ru_RU.UTF-8", "ru-RU"},
+	} {
+		t.Setenv("LANG", tc.lang)
+		if got := (Config{Language: tc.language}).LanguageTag(); got != tc.want {
+			t.Errorf("language %q with LANG=%q is %q, want %q", tc.language, tc.lang, got, tc.want)
+		}
 	}
-	t.Setenv("LANG", "C")
-	if got := BrowserAcceptLanguage("en-US"); got != "en-US" {
-		t.Errorf("BrowserAcceptLanguage = %q, want the en-US fallback", got)
+}
+
+// Without these a page sees the clock of the system, and Intl its language,
+// whatever the flags and preferences of the browser say.
+func TestTheEnvironmentCarriesTheTimezoneAndTheLanguage(t *testing.T) {
+	t.Setenv("TZ", "UTC")
+	t.Setenv("LANGUAGE", "en")
+
+	env := (Config{Timezone: "Asia/Tokyo", Language: "ja-JP"}).Environ()
+	for _, want := range []string{"TZ=Asia/Tokyo", "LANGUAGE=ja_JP"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("%s is missing", want)
+		}
 	}
-	os.Unsetenv("LANG")
-	if got := BrowserAcceptLanguage("en-US"); got != "en-US" {
-		t.Errorf("BrowserAcceptLanguage = %q with no LANG at all, want the en-US fallback", got)
+	env = (Config{}).Environ()
+	for _, want := range []string{"TZ=UTC", "LANGUAGE=en"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("%s of the system is gone", want)
+		}
 	}
 }
 
 // Every backend, and both the command line and the CDP override, must go
-// through the helper. The CDP one is the easier to forget and the more
+// through Config.LanguageTag. The CDP one is the easier to forget and the more
 // damaging: `acceptLanguage` on setUserAgentOverride is also what
 // `navigator.language` and `navigator.languages` report to the page, so a raw
 // locale there is readable by the challenge in one line of JavaScript.
@@ -97,12 +119,8 @@ func TestNoBackendPassesTheRawLocaleToTheBrowser(t *testing.T) {
 			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
-			if !strings.Contains(line, `os.Getenv("LANG")`) {
-				continue
-			}
-			if !strings.Contains(line, "AcceptLanguageFromLocale") &&
-				!strings.Contains(line, "BrowserAcceptLanguage") {
-				t.Errorf("%s hands the raw $LANG to the browser: %s", path, strings.TrimSpace(line))
+			if strings.Contains(line, `os.Getenv("LANG")`) {
+				t.Errorf("%s reads $LANG itself: %s", path, strings.TrimSpace(line))
 			}
 		}
 	}

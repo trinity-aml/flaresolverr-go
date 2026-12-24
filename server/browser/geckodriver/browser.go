@@ -182,7 +182,7 @@ func (b *geckoBrowser) startDriver(ctx context.Context) error {
 	}
 	b.effectiveHeadless = effectiveHeadless
 
-	env := os.Environ()
+	env := b.cfg.Environ()
 	if display != "" {
 		env = appendWithEnv(env, "DISPLAY", display)
 	}
@@ -412,7 +412,7 @@ func (b *geckoBrowser) firefoxPrefs() map[string]any {
 		prefs["media.autoplay.default"] = 5
 	}
 	// Normalised, never the raw $LANG — see browser.AcceptLanguageFromLocale.
-	if lang := browserpkg.AcceptLanguageFromLocale(os.Getenv("LANG")); lang != "" {
+	if lang := b.cfg.LanguageTag(); lang != "" {
 		prefs["intl.accept_languages"] = lang
 	}
 	if b.proxy != nil && strings.TrimSpace(b.proxy.URL) != "" {
@@ -477,8 +477,8 @@ func (b *geckoBrowser) ChallengePresent(ctx context.Context) (bool, error) {
 	return b.challengePresent(ctx)
 }
 
-func (b *geckoBrowser) SolveChallenge(ctx context.Context) error {
-	return b.solveChallenge(ctx)
+func (b *geckoBrowser) SolveChallenge(ctx context.Context, watch *browserpkg.ClearanceWatch) error {
+	return b.solveChallenge(ctx, watch)
 }
 
 func (b *geckoBrowser) DocumentReady(ctx context.Context) (bool, error) {
@@ -515,7 +515,7 @@ func (b *geckoBrowser) ApplyTurnstileToken(ctx context.Context, req Request, res
 	}
 
 	b.logger.Info("turnstile token not auto-populated, attempting interactive click")
-	clicked, diag := b.clickTurnstileCheckbox(ctx)
+	clicked, diag := b.sess.ClickTurnstileCheckbox(ctx, b.logger)
 	b.logger.Info("turnstile click result", "clicked", clicked, "diag", diag)
 	if !clicked {
 		return nil
@@ -532,6 +532,17 @@ func (b *geckoBrowser) ApplyTurnstileToken(ctx context.Context, req Request, res
 	if fresh, err := b.sess.Cookies(ctx); err == nil && len(fresh) > 0 {
 		result.Cookies = fresh
 	}
+	return nil
+}
+
+func (b *geckoBrowser) Evaluate(ctx context.Context, expression string, out any) error {
+	return b.sess.Evaluate(ctx, expression, out)
+}
+
+func (b *geckoBrowser) ClickWidget(ctx context.Context) error {
+	_ = b.mouseWiggle(ctx)
+	clicked, diag := b.sess.ClickTurnstileCheckbox(ctx, b.logger)
+	b.logger.Debug("widget checkbox", "clicked", clicked, "diag", diag)
 	return nil
 }
 
@@ -553,7 +564,7 @@ func (b *geckoBrowser) navigate(ctx context.Context, req Request) error {
 // checks silently, so the expected path is a short wait loop. We still provide
 // a fail-fast exit if the challenge lingers after a handful of attempts with
 // no user-visible cleared state — this mirrors the chromium backend's bailout.
-func (b *geckoBrowser) solveChallenge(ctx context.Context) error {
+func (b *geckoBrowser) solveChallenge(ctx context.Context, watch *browserpkg.ClearanceWatch) error {
 	_ = b.mouseWiggle(ctx)
 
 	const (
@@ -563,7 +574,7 @@ func (b *geckoBrowser) solveChallenge(ctx context.Context) error {
 		// An interactive Turnstile ("verify you are human") never clears on
 		// its own — it needs a real click on the checkbox. This loop used to
 		// only wait and wiggle the mouse, so such a challenge always ran out
-		// the attempts and failed, even though clickTurnstileCheckbox already
+		// the attempts and failed, even though ClickTurnstileCheckbox already
 		// existed: it was only reachable from ApplyTurnstileToken, which runs
 		// *after* solveChallenge has succeeded.
 		//
@@ -586,10 +597,13 @@ func (b *geckoBrowser) solveChallenge(ctx context.Context) error {
 		if !found {
 			return nil
 		}
+		if watch.Settled(ctx) {
+			return browserpkg.ErrNoPageAfterChallenge
+		}
 
 		if attempt >= firstClickAttempt && (attempt-firstClickAttempt)%clickEvery == 0 {
 			clickAttempts++
-			clicked, diag := b.clickTurnstileCheckbox(ctx)
+			clicked, diag := b.sess.ClickTurnstileCheckbox(ctx, b.logger)
 			b.logger.Debug("turnstile checkbox click during solve",
 				"attempt", attempt, "clicked", clicked, "diag", diag)
 		}
@@ -689,64 +703,6 @@ func (b *geckoBrowser) userAgent(ctx context.Context) (string, error) {
 	}
 	b.cachedUserAgent = scrubUserAgent(ua)
 	return b.cachedUserAgent, nil
-}
-
-// challengeFrameSelector matches the cross-origin iframe Cloudflare serves the
-// Turnstile widget from.
-const challengeFrameSelector = `iframe[src*="challenges.cloudflare.com"]`
-
-// clickTurnstileCheckbox locates the "verify you are human" checkbox and clicks
-// it natively. Returns whether the click was accepted, plus a diagnostic string.
-//
-// The path to that checkbox crosses two closed shadow roots — one hiding the
-// challenges.cloudflare.com iframe in the host page, one hiding the checkbox
-// inside that iframe's body — so none of it is visible to page JavaScript. An
-// earlier version of this function ran document.querySelector from the page and
-// consequently reported "no widget" on every single attempt: not a click that
-// missed, a widget that could not be seen. The WebDriver element endpoints do
-// see it, because Firefox hands over closed shadow roots (see w3c.ShadowRoot).
-func (b *geckoBrowser) clickTurnstileCheckbox(ctx context.Context) (bool, string) {
-	frame, walked, err := b.sess.FindThroughShadowDOM(ctx, challengeFrameSelector)
-	if err != nil {
-		return false, fmt.Sprintf("locating the challenge frame failed after %d nodes: %v", walked, err)
-	}
-	if frame == "" {
-		return false, fmt.Sprintf("no challenge frame on the page (%d nodes walked)", walked)
-	}
-
-	if err := b.sess.SwitchToFrame(ctx, frame); err != nil {
-		return false, "switch into the challenge frame: " + err.Error()
-	}
-	// Everything below addresses the iframe, including any later call on this
-	// session — the pipeline reads Title and HTML right after us.
-	defer func() {
-		if err := b.sess.SwitchToDefaultContent(ctx); err != nil {
-			b.logger.Warn("could not return to the top-level browsing context", "err", err)
-		}
-	}()
-
-	checkbox, walked, err := b.sess.FindThroughShadowDOM(ctx, "input[type=checkbox]")
-	if err != nil {
-		return false, fmt.Sprintf("locating the checkbox failed after %d nodes: %v", walked, err)
-	}
-	if checkbox == "" {
-		// A passive challenge has no checkbox at all; that is not a failure.
-		return false, fmt.Sprintf("challenge frame has no checkbox (%d nodes walked)", walked)
-	}
-
-	if err := b.sess.ClickElement(ctx, checkbox); err != nil {
-		return false, "click the checkbox: " + err.Error()
-	}
-
-	// Only report success once the widget agrees the click landed. Cloudflare
-	// swaps the widget out on acceptance, so a stale reference is a pass, not a
-	// failure.
-	_ = sleepContext(ctx, 500*time.Millisecond)
-	selected, err := b.sess.ElementSelected(ctx, checkbox)
-	if err != nil {
-		return true, "clicked, widget replaced (" + err.Error() + ")"
-	}
-	return selected, fmt.Sprintf("clicked, checked=%t", selected)
 }
 
 // readTurnstileToken returns the value of any cf-turnstile-response input on

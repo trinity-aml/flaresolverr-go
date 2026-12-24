@@ -29,6 +29,16 @@ type V1Request struct {
 	WaitInSeconds     int    `json:"waitInSeconds,omitempty"`
 	DisableMedia      *bool  `json:"disableMedia,omitempty"`
 	TabsTillVerify    *int   `json:"tabs_till_verify,omitempty"`
+
+	// UseCache lets the cookies of an earlier challenge help. Without it every
+	// request is answered as FlareSolverr would.
+	UseCache bool `json:"useCache,omitempty"`
+
+	// For turnstile.solve. Names are matched without regard to case, so clients
+	// may also write siteKey and cData.
+	Sitekey string `json:"sitekey,omitempty"`
+	Action  string `json:"action,omitempty"`
+	CData   string `json:"cdata,omitempty"`
 }
 
 type ChallengeResolutionResult = browserpkg.ChallengeResolutionResult

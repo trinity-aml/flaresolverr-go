@@ -1,0 +1,20 @@
+services:
+  flaresolverr:
+    image: ghcr.io/trinity-aml/flaresolverr-go:latest
+    build: .
+    restart: unless-stopped
+    # Requests that are under way may finish, and browsers close.
+    stop_grace_period: 60s
+    # There is no login. Other containers reach the service by its name anyway;
+    # remove the address only behind a firewall.
+    ports:
+      - 127.0.0.1:8191:8191
+    environment:
+      LOG_LEVEL: info
+      # A container has no time zone and no language of its own.
+      BROWSER_TIMEZONE: auto
+      BROWSER_LANGUAGE: auto
+      # PROXY_URL: http://proxy.example:8080
+    # To keep init.yaml; the directory has to belong to user 1000.
+    # volumes:
+    #   - ./config:/config

@@ -11,9 +11,24 @@ import (
 // Go source so these guards cannot drift from the string that actually runs.
 func stealthSource(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile("browser.go")
+	return stealthSourceOf(t, "browser.go")
+}
+
+// stealthSources has the script of the chromedp backend as well. It is another
+// one, and for a while it kept a defect that had been fixed here.
+func stealthSources(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"chromedriver": stealthSource(t),
+		"chromedp":     stealthSourceOf(t, "../chromedp/browser.go"),
+	}
+}
+
+func stealthSourceOf(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read browser.go: %v", err)
+		t.Fatalf("read %s: %v", path, err)
 	}
 	src := string(raw)
 	start := strings.Index(src, "const stealthScript = `")
@@ -45,12 +60,13 @@ func stealthSource(t *testing.T) string {
 // reading navigator.languages got "Maximum call stack size exceeded" — and no
 // real browser throws on that property, which an anti-bot reads early.
 func TestAStealthGetterNeverReadsThePropertyItDefines(t *testing.T) {
-	script := stealthSource(t)
 	define := regexp.MustCompile(`safeDefine\(\s*([A-Za-z.]+)\s*,\s*'([A-Za-z]+)'\s*,\s*\(\)\s*=>\s*([^\n]*)`)
-	for _, m := range define.FindAllStringSubmatch(script, -1) {
-		obj, prop, body := m[1], m[2], m[3]
-		if strings.Contains(body, obj+"."+prop) {
-			t.Errorf("safeDefine(%s, %q, …) reads %s.%s inside its own getter — every read recurses until the stack overflows", obj, prop, obj, prop)
+	for backend, script := range stealthSources(t) {
+		for _, m := range define.FindAllStringSubmatch(script, -1) {
+			obj, prop, body := m[1], m[2], m[3]
+			if strings.Contains(body, obj+"."+prop) {
+				t.Errorf("%s: safeDefine(%s, %q, …) reads %s.%s inside its own getter — every read recurses until the stack overflows", backend, obj, prop, obj, prop)
+			}
 		}
 	}
 }
@@ -61,14 +77,16 @@ func TestAStealthGetterNeverReadsThePropertyItDefines(t *testing.T) {
 // sending Accept-Language to match. Contradicting your own request headers is
 // exactly what Cloudflare compares, so the override is now conditional.
 func TestTheLanguagesFallbackOnlyAppliesWhenTheBrowserHasNone(t *testing.T) {
-	script := stealthSource(t)
-	at := strings.Index(script, "safeDefine(navigator, 'languages'")
-	if at < 0 {
-		return // the override is gone entirely, which satisfies this guard
-	}
-	before := script[max(0, at-320):at]
-	if !strings.Contains(before, "if (!nativeLanguages)") {
-		t.Error("navigator.languages is overridden unconditionally — a browser that reports a real language list would be made to contradict its own Accept-Language header")
+	for backend, script := range stealthSources(t) {
+		at := strings.Index(script, "safeDefine(navigator, 'languages'")
+		if at < 0 {
+			continue // the override is gone entirely, which satisfies this guard
+		}
+		before := script[max(0, at-320):at]
+		if strings.Contains(before, "if (!nativeLanguages") {
+			continue
+		}
+		t.Error(backend + ": navigator.languages is overridden unconditionally — a browser that reports a real language list would be made to contradict its own Accept-Language header")
 	}
 }
 

@@ -304,6 +304,14 @@ const settingsPageHTML = `<!DOCTYPE html>
             <label for="startupUserAgent">Startup User Agent</label>
             <input id="startupUserAgent" name="startupUserAgent" type="text" />
           </div>
+          <div class="field">
+            <label for="browserTimezone">Browser Time Zone <span class="muted">— auto = by country of the proxy; empty = system</span></label>
+            <input id="browserTimezone" name="browserTimezone" type="text" placeholder="Europe/Berlin" />
+          </div>
+          <div class="field">
+            <label for="browserLanguage">Browser Language <span class="muted">— auto = by country of the proxy; empty = system</span></label>
+            <input id="browserLanguage" name="browserLanguage" type="text" placeholder="de-DE" />
+          </div>
         </div>
         <div class="switches">
           <label class="switch"><input id="driverAutoDownload" name="driverAutoDownload" type="checkbox" /><span>Auto-download matching ChromeDriver</span></label>
@@ -345,6 +353,7 @@ const settingsPageHTML = `<!DOCTYPE html>
     const fields = [
       "host", "port", "browserBackend", "browserPath", "driverPath", "driverCacheDir",
       "driverAutoDownload", "chromeForTestingURL", "headless", "startupUserAgent",
+      "browserTimezone", "browserLanguage",
       "logLevel", "logHTML", "disableMedia", "prometheusEnabled",
       "prometheusPort", "proxyURL", "proxyUsername", "proxyPassword"
     ];

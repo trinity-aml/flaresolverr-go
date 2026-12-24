@@ -1,0 +1,8 @@
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!server
+!LICENSE
+!NOTICE

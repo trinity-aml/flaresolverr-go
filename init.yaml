@@ -27,6 +27,12 @@ chrome_for_testing_url: https://googlechromelabs.github.io/chrome-for-testing
 
 headless: true
 startup_user_agent: ""
+# The time zone (Europe/Berlin) and the language (de-DE) that sites see.
+#   ""   - those of the system
+#   auto - whatever fits the country of the proxy or, without one, of this
+#          machine; it is asked from www.cloudflare.com through that proxy
+browser_timezone: ""
+browser_language: ""
 log_level: info
 log_html: false
 disable_media: false

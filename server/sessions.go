@@ -26,6 +26,8 @@ var errSessionClosed = errors.New("The session doesn't exist.")
 type session struct {
 	id        string
 	createdAt time.Time
+	// proxy is the one the browser was started with, whatever later requests say.
+	proxy *Proxy
 
 	// ready is closed once construction finished. browser and err are only
 	// safe to read after a receive on it; the close establishes the
@@ -117,6 +119,7 @@ func (s *sessionStore) create(ctx context.Context, sessionID string, proxy *Prox
 	item := &session{
 		id:        sessionID,
 		createdAt: time.Now(),
+		proxy:     proxy,
 		ready:     make(chan struct{}),
 	}
 	s.sessions[sessionID] = item
@@ -181,15 +184,18 @@ func (s *sessionStore) create(ctx context.Context, sessionID string, proxy *Prox
 	return item, true, nil
 }
 
-func (s *sessionStore) get(ctx context.Context, sessionID string, ttl time.Duration) (*session, bool, error) {
-	item, fresh, err := s.create(ctx, sessionID, nil, false)
+// get returns a session, creates it if there is none, and replaces one older than
+// ttl. The replacement gets the proxy of the old one: without it the traffic
+// would silently leave over the real IP.
+func (s *sessionStore) get(ctx context.Context, sessionID string, proxy *Proxy, ttl time.Duration) (*session, bool, error) {
+	item, fresh, err := s.create(ctx, sessionID, proxy, false)
 	if err != nil {
 		return nil, false, err
 	}
 	if ttl <= 0 || fresh || item.lifetime() <= ttl {
 		return item, fresh, nil
 	}
-	return s.create(ctx, sessionID, nil, true)
+	return s.create(ctx, sessionID, item.proxy, true)
 }
 
 func (s *sessionStore) applyConfig(cfg Config) {

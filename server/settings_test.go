@@ -117,6 +117,29 @@ func TestToConfigRejectsUnknownBackend(t *testing.T) {
 	}
 }
 
+func TestToConfigChecksTheTimezoneAndTheLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		timezone, language string
+		ok                 bool
+	}{
+		{"", "", true},
+		{"auto", "auto", true},
+		{"Etc/GMT+3", "zh-Hans-CN", true},
+		{"Europe Berlin", "", false},
+		// TZ also accepts the path of a file.
+		{"/etc/passwd", "", false},
+		{"../zone", "", false},
+		{"", "german", false},
+		{"", "de-DE --headless", false},
+	} {
+		p := validPayload()
+		p.BrowserTimezone, p.BrowserLanguage = tc.timezone, tc.language
+		if _, err := p.toConfig(Config{}); (err == nil) != tc.ok {
+			t.Errorf("time zone %q, language %q: %v", tc.timezone, tc.language, err)
+		}
+	}
+}
+
 func TestToConfigProxyHandling(t *testing.T) {
 	t.Run("blank url clears the proxy", func(t *testing.T) {
 		p := validPayload()
@@ -172,6 +195,8 @@ func TestSettingsPayloadRoundTrip(t *testing.T) {
 	original.DriverAutoDownload = true
 	original.Headless = true
 	original.StartupUserAgent = "Mozilla/5.0"
+	original.BrowserTimezone = "America/Argentina/Buenos_Aires"
+	original.BrowserLanguage = "auto"
 	original.LogHTML = true
 	original.DisableMedia = true
 	original.PrometheusEnabled = true

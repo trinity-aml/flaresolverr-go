@@ -173,6 +173,8 @@ func TestSaveConfigRoundTripsEveryField(t *testing.T) {
 	cfg.ChromeForTestingURL = "https://example.invalid/cft"
 	cfg.Headless = false
 	cfg.StartupUserAgent = "probe/1.0"
+	cfg.BrowserTimezone = "Europe/Berlin"
+	cfg.BrowserLanguage = "auto"
 	cfg.LogLevel = "debug"
 	cfg.LogHTML = true
 	cfg.DisableMedia = true
@@ -201,6 +203,8 @@ func TestSaveConfigRoundTripsEveryField(t *testing.T) {
 		{"ChromeForTestingURL", loaded.ChromeForTestingURL, cfg.ChromeForTestingURL},
 		{"Headless", loaded.Headless, cfg.Headless},
 		{"StartupUserAgent", loaded.StartupUserAgent, cfg.StartupUserAgent},
+		{"BrowserTimezone", loaded.BrowserTimezone, cfg.BrowserTimezone},
+		{"BrowserLanguage", loaded.BrowserLanguage, cfg.BrowserLanguage},
 		{"LogLevel", loaded.LogLevel, cfg.LogLevel},
 		{"LogHTML", loaded.LogHTML, cfg.LogHTML},
 		{"DisableMedia", loaded.DisableMedia, cfg.DisableMedia},
@@ -276,14 +280,14 @@ func TestConfigFileKeysMatchTheStruct(t *testing.T) {
 	for _, want := range []string{
 		"host", "port", "browser_backend", "browser_path", "driver_path",
 		"driver_cache_dir", "driver_auto_download", "chrome_for_testing_url",
-		"headless", "startup_user_agent", "log_level", "log_html",
+		"headless", "startup_user_agent", "browser_timezone", "browser_language", "log_level", "log_html",
 		"disable_media", "prometheus_enabled", "prometheus_port", "proxy",
 	} {
 		if _, ok := keys[want]; !ok {
 			t.Errorf("configFileKeys() is missing %q", want)
 		}
 	}
-	if got, want := len(keys), 16; got != want {
+	if got, want := len(keys), 18; got != want {
 		t.Errorf("configFileKeys() has %d keys, want %d — update this test with the new knob", got, want)
 	}
 }

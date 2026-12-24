@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"log/slog"
+	"strings"
 )
 
 type Config struct {
@@ -16,13 +17,25 @@ type Config struct {
 	DriverCacheDir      string
 	DriverAutoDownload  bool
 	ChromeForTestingURL string
-	Logger              *slog.Logger
+	// Timezone is a name like Europe/Berlin; empty means that of the system.
+	Timezone string
+	// Language is a tag like de-DE; empty means that of $LANG.
+	Language string
+	Logger   *slog.Logger
 }
 
 type Proxy struct {
 	URL      string `json:"url,omitempty"`
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
+}
+
+// Key is the same for everything that means "no proxy".
+func (p *Proxy) Key() Proxy {
+	if p == nil || strings.TrimSpace(p.URL) == "" {
+		return Proxy{}
+	}
+	return *p
 }
 
 type Cookie struct {
@@ -68,6 +81,15 @@ type Request struct {
 	DisableMedia      bool     `json:"disableMedia,omitempty"`
 	TabsTillVerify    *int     `json:"tabsTillVerify,omitempty"`
 	LogHTML           bool     `json:"logHtml,omitempty"`
+	// Widget asks for a Turnstile token instead of the page at URL.
+	Widget *Widget `json:"widget,omitempty"`
+}
+
+// Widget is a Turnstile widget as its page would render it.
+type Widget struct {
+	Sitekey string `json:"sitekey"`
+	Action  string `json:"action,omitempty"`
+	CData   string `json:"cData,omitempty"`
 }
 
 type Result struct {

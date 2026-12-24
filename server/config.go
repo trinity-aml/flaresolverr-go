@@ -24,6 +24,8 @@ type Config struct {
 	ChromeForTestingURL string
 	Headless            bool
 	StartupUserAgent    string
+	BrowserTimezone     string // "" (of the system) | "auto" | a name like Europe/Berlin
+	BrowserLanguage     string // "" (of the system) | "auto" | a tag like de-DE
 	LogLevel            string
 	LogHTML             bool
 	DebugLogging        bool
@@ -46,6 +48,8 @@ type configFile struct {
 	ChromeForTestingURL string           `yaml:"chrome_for_testing_url,omitempty"`
 	Headless            *bool            `yaml:"headless"`
 	StartupUserAgent    string           `yaml:"startup_user_agent,omitempty"`
+	BrowserTimezone     string           `yaml:"browser_timezone,omitempty"`
+	BrowserLanguage     string           `yaml:"browser_language,omitempty"`
 	LogLevel            string           `yaml:"log_level,omitempty"`
 	LogHTML             *bool            `yaml:"log_html"`
 	DisableMedia        *bool            `yaml:"disable_media"`
@@ -419,6 +423,8 @@ func configFileFromConfig(cfg Config) configFile {
 		ChromeForTestingURL: cfg.ChromeForTestingURL,
 		Headless:            boolPtr(cfg.Headless),
 		StartupUserAgent:    cfg.StartupUserAgent,
+		BrowserTimezone:     cfg.BrowserTimezone,
+		BrowserLanguage:     cfg.BrowserLanguage,
 		LogLevel:            canonicalLogLevel(cfg.LogLevel),
 		LogHTML:             boolPtr(cfg.LogHTML),
 		DisableMedia:        boolPtr(cfg.DisableMedia),
@@ -471,6 +477,12 @@ func applyConfigFile(cfg *Config, fileCfg configFile) {
 	if strings.TrimSpace(fileCfg.StartupUserAgent) != "" {
 		cfg.StartupUserAgent = fileCfg.StartupUserAgent
 	}
+	if strings.TrimSpace(fileCfg.BrowserTimezone) != "" {
+		cfg.BrowserTimezone = fileCfg.BrowserTimezone
+	}
+	if strings.TrimSpace(fileCfg.BrowserLanguage) != "" {
+		cfg.BrowserLanguage = fileCfg.BrowserLanguage
+	}
 	// log_level was written by SaveConfig but never read back here, so setting
 	// the level from /settings appeared to work and was silently lost on the
 	// next start.
@@ -511,6 +523,8 @@ func applyEnvConfig(cfg *Config) {
 	cfg.ChromeForTestingURL = firstNonEmpty(os.Getenv("CHROME_FOR_TESTING_URL"), cfg.ChromeForTestingURL)
 	cfg.Headless = getenvBool("HEADLESS", cfg.Headless)
 	cfg.StartupUserAgent = firstNonEmpty(os.Getenv("STARTUP_USER_AGENT"), cfg.StartupUserAgent)
+	cfg.BrowserTimezone = firstNonEmpty(os.Getenv("BROWSER_TIMEZONE"), cfg.BrowserTimezone)
+	cfg.BrowserLanguage = firstNonEmpty(os.Getenv("BROWSER_LANGUAGE"), cfg.BrowserLanguage)
 	cfg.LogHTML = getenvBool("LOG_HTML", cfg.LogHTML)
 	cfg.DisableMedia = getenvBool("DISABLE_MEDIA", cfg.DisableMedia)
 	cfg.PrometheusEnabled = getenvBool("PROMETHEUS_ENABLED", cfg.PrometheusEnabled)
@@ -597,11 +611,17 @@ func getenvInt(key string, fallback int) int {
 	return parsed
 }
 
+// isAuto is for the time zone and the language: whatever fits the browser's
+// address.
+func isAuto(value string) bool {
+	return strings.EqualFold(strings.TrimSpace(value), "auto")
+}
+
 func getenvBool(key string, fallback bool) bool {
-	value := os.Getenv(key)
-	if value == "" {
-		return fallback
-	}
+	return parseBool(os.Getenv(key), fallback)
+}
+
+func parseBool(value string, fallback bool) bool {
 	switch strings.ToLower(value) {
 	case "1", "true", "yes", "on":
 		return true

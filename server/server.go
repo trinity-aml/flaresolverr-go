@@ -155,7 +155,14 @@ func (s *Server) routes() http.Handler {
 		writeJSON(w, status, res)
 	})
 
-	var handler http.Handler = mux
+	// Before the routes, which would answer some paths and redirect others.
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isForwarded(r) {
+			s.handleForward(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 	handler = s.errorPlugin(handler)
 	handler = s.loggerPlugin(handler)
 	return handler
@@ -171,12 +178,17 @@ func (s *Server) loggerPlugin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writer := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(writer, r)
-		if r.URL.Path == "/health" {
+		if r.URL.Path == "/health" && !isForwarded(r) {
 			return
 		}
 		status := writer.status
 		if status == 0 {
 			status = http.StatusOK
+		}
+		if isForwarded(r) {
+			// Without the query: what clients send to a site may be secret.
+			s.currentLogger().Info("http request", "remote_addr", r.RemoteAddr, "method", r.Method, "url", r.URL.Path, "forwarded_to", r.Header.Get(hostnameHeader), "status", status)
+			return
 		}
 		s.currentLogger().Info("http request", "remote_addr", r.RemoteAddr, "method", r.Method, "url", r.URL.String(), "status", status)
 	})

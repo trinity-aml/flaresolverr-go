@@ -5,11 +5,16 @@ import (
 	"errors"
 	"fmt"
 	neturl "net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	browserpkg "github.com/trinity-aml/flaresolverr-go/server/browser"
 )
+
+const defaultMaxTimeoutMS = 60000
 
 type Service struct {
 	cfg      Config
@@ -17,6 +22,9 @@ type Service struct {
 	sessions *sessionStore
 	factory  browserFactory
 	cfgMu    sync.RWMutex
+
+	clearances *clearanceCache
+	clients    forwardClients
 
 	userAgentMu sync.Mutex
 	userAgent   string
@@ -30,15 +38,16 @@ type Logger interface {
 }
 
 func NewService(cfg Config) *Service {
-	return newService(cfg, defaultBrowserFactory{})
+	return newService(cfg, &defaultBrowserFactory{})
 }
 
 func newService(cfg Config, factory browserFactory) *Service {
 	cfg = PrepareConfig(cfg)
 	service := &Service{
-		cfg:     cfg,
-		logger:  cfg.Logger,
-		factory: factory,
+		cfg:        cfg,
+		logger:     cfg.Logger,
+		factory:    factory,
+		clearances: newClearanceCache(),
 	}
 	service.sessions = newSessionStore(cfg, factory)
 	return service
@@ -46,6 +55,7 @@ func newService(cfg Config, factory browserFactory) *Service {
 
 func (s *Service) Close() error {
 	s.sessions.destroyAll()
+	s.clients.close()
 	return nil
 }
 
@@ -59,6 +69,8 @@ func (s *Service) ApplyConfig(cfg Config) {
 
 	s.sessions.applyConfig(cfg)
 	s.sessions.destroyAll()
+	// They are bound to the user agent, which another browser may not have.
+	s.clearances.clear()
 
 	s.userAgentMu.Lock()
 	s.userAgent = ""
@@ -114,7 +126,7 @@ func (s *Service) handleV1(ctx context.Context, req *V1Request) (V1Response, err
 		logger.Warn("request parameter 'userAgent' was removed in FlareSolverr v2")
 	}
 	if req.MaxTimeout < 1 {
-		req.MaxTimeout = 60000
+		req.MaxTimeout = defaultMaxTimeoutMS
 	}
 
 	switch req.Cmd {
@@ -128,6 +140,8 @@ func (s *Service) handleV1(ctx context.Context, req *V1Request) (V1Response, err
 		return s.cmdRequest(ctx, req, "GET")
 	case "request.post":
 		return s.cmdRequest(ctx, req, "POST")
+	case cmdSolveTurnstile:
+		return s.cmdRequest(ctx, req, "GET")
 	default:
 		return V1Response{}, fmt.Errorf("Request parameter 'cmd' = '%s' is invalid.", req.Cmd)
 	}
@@ -189,6 +203,9 @@ func (s *Service) cmdRequest(ctx context.Context, req *V1Request, method string)
 		(!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) {
 		return V1Response{}, errors.New("Request parameter 'url' must be an absolute http or https URL.")
 	}
+	if req.Cmd == cmdSolveTurnstile && strings.TrimSpace(req.Sitekey) == "" {
+		return V1Response{}, fmt.Errorf("Request parameter 'sitekey' is mandatory in '%s' command.", req.Cmd)
+	}
 	if method == "GET" && req.PostData != "" {
 		return V1Response{}, errors.New("Cannot use 'postBody' when sending a GET request.")
 	}
@@ -220,21 +237,32 @@ func (s *Service) resolveChallenge(ctx context.Context, req *V1Request, method s
 		item   *session
 		err    error
 	)
+	proxy := req.Proxy
+	if proxy == nil {
+		proxy = cfg.DefaultProxy
+	}
+	cookies := req.Cookies
 
 	if req.Session != "" {
 		ttl := time.Duration(req.SessionTTLMinutes) * time.Minute
-		item, _, err = s.sessions.get(ctx, req.Session, ttl)
+		item, _, err = s.sessions.get(ctx, req.Session, proxy, ttl)
 		if err != nil {
 			return nil, "", err
 		}
+		proxy = item.proxy
 	} else {
+		// A session has cookies of its own.
+		if req.UseCache {
+			if known := s.clearances.get(req.URL, proxy); known != nil {
+				if wantsOnlyCookies(req) {
+					return solutionFromCache(req, known), messageFromCache, nil
+				}
+				cookies = addMissingCookies(cookies, known)
+			}
+		}
 		// Only a configured user agent may reach the launch arguments, never the
 		// cached one: see the note in sessionStore.create.
 		cfg := cfg.withDefaults()
-		proxy := req.Proxy
-		if proxy == nil {
-			proxy = cfg.DefaultProxy
-		}
 		client, err = s.factory.New(ctx, cfg, proxy)
 		if err != nil {
 			return nil, "", fmt.Errorf("create ephemeral browser: %w", err)
@@ -246,7 +274,7 @@ func (s *Service) resolveChallenge(ctx context.Context, req *V1Request, method s
 		URL:               req.URL,
 		Method:            method,
 		PostData:          req.PostData,
-		Cookies:           req.Cookies,
+		Cookies:           cookies,
 		MaxTimeoutMS:      req.MaxTimeout,
 		ReturnOnlyCookies: req.ReturnOnlyCookies,
 		ReturnScreenshot:  req.ReturnScreenshot,
@@ -254,6 +282,13 @@ func (s *Service) resolveChallenge(ctx context.Context, req *V1Request, method s
 		DisableMedia:      req.DisableMedia != nil && *req.DisableMedia || req.DisableMedia == nil && cfg.DisableMedia,
 		TabsTillVerify:    req.TabsTillVerify,
 		LogHTML:           cfg.LogHTML,
+	}
+	if req.Cmd == cmdSolveTurnstile {
+		request.Widget = &browserpkg.Widget{
+			Sitekey: strings.TrimSpace(req.Sitekey),
+			Action:  req.Action,
+			CData:   req.CData,
+		}
 	}
 
 	if item != nil {
@@ -279,8 +314,71 @@ func (s *Service) resolveChallenge(ctx context.Context, req *V1Request, method s
 	}
 	if res != nil && res.Result != nil {
 		s.storeUserAgent(res.Result.UserAgent)
+		s.clearances.store(req.URL, proxy, res.Result)
 	}
 	return res.Result, res.Message, nil
+}
+
+const (
+	cmdSolveTurnstile = "turnstile.solve"
+	messageFromCache  = "Cookies from the cache."
+)
+
+// wantsOnlyCookies tells whether the cache can answer without a browser.
+func wantsOnlyCookies(req *V1Request) bool {
+	return req.Cmd == "request.get" && req.ReturnOnlyCookies && !req.ReturnScreenshot && req.TabsTillVerify == nil
+}
+
+func solutionFromCache(req *V1Request, known *clearance) *ChallengeResolutionResult {
+	return &ChallengeResolutionResult{
+		URL:       req.URL,
+		Status:    200,
+		UserAgent: known.userAgent,
+		Cookies:   slices.Clone(known.cookies),
+	}
+}
+
+// addMissingCookies leaves alone what the caller has set.
+func addMissingCookies(own []Cookie, known *clearance) []Cookie {
+	cookies := slices.Clone(own)
+	for _, cookie := range known.cookies {
+		if !slices.ContainsFunc(own, func(o Cookie) bool { return o.Name == cookie.Name }) {
+			cookies = append(cookies, cookie)
+		}
+	}
+	return cookies
+}
+
+// solveFor has a browser pass the challenge at url, for a request that does not
+// come from one. stale is what the site no longer accepts.
+func (s *Service) solveFor(ctx context.Context, url string, proxy *Proxy, stale *clearance) (*clearance, error) {
+	end, err := s.clearances.turn(ctx, url, proxy)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	if known := s.clearances.get(url, proxy); known != nil && known != stale {
+		return known, nil
+	}
+
+	if proxy == nil {
+		// Saved settings may have brought another default since.
+		proxy = &Proxy{}
+	}
+	visit := &V1Request{
+		Cmd:               "request.get",
+		URL:               url,
+		Proxy:             proxy,
+		MaxTimeout:        defaultMaxTimeoutMS,
+		ReturnOnlyCookies: true,
+	}
+	if _, _, err := s.resolveChallenge(ctx, visit, "GET"); err != nil {
+		return nil, err
+	}
+	if known := s.clearances.get(url, proxy); known != nil && known != stale {
+		return known, nil
+	}
+	return nil, errors.New("The browser got in, but the site gave it no clearance cookie. Use request.get instead.")
 }
 
 // timeoutSlack absorbs the gap between a deadline firing inside the backend and

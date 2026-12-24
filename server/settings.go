@@ -6,8 +6,15 @@ import (
 	"mime"
 	"net/http"
 	neturl "net/url"
+	"regexp"
 	"strings"
+
+	browserpkg "github.com/trinity-aml/flaresolverr-go/server/browser"
 )
+
+// timezonePattern accepts the names of tzdata. TZ may also be the path of a
+// file, which nobody needs here.
+var timezonePattern = regexp.MustCompile(`^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$`)
 
 // maxSettingsBodyBytes caps the settings payload. It is a flat struct of short
 // strings; anything larger is a mistake or an attack.
@@ -61,6 +68,8 @@ type settingsPayload struct {
 	ChromeForTestingURL string `json:"chromeForTestingURL"`
 	Headless            bool   `json:"headless"`
 	StartupUserAgent    string `json:"startupUserAgent"`
+	BrowserTimezone     string `json:"browserTimezone"`
+	BrowserLanguage     string `json:"browserLanguage"`
 	LogLevel            string `json:"logLevel"`
 	LogHTML             bool   `json:"logHTML"`
 	DisableMedia        bool   `json:"disableMedia"`
@@ -189,6 +198,8 @@ func settingsPayloadFromConfig(cfg Config) settingsPayload {
 		ChromeForTestingURL: cfg.ChromeForTestingURL,
 		Headless:            cfg.Headless,
 		StartupUserAgent:    cfg.StartupUserAgent,
+		BrowserTimezone:     cfg.BrowserTimezone,
+		BrowserLanguage:     cfg.BrowserLanguage,
 		LogLevel:            canonicalLogLevel(cfg.LogLevel),
 		LogHTML:             cfg.LogHTML,
 		DisableMedia:        cfg.DisableMedia,
@@ -246,6 +257,15 @@ func (p settingsPayload) toConfig(base Config) (Config, error) {
 		return Config{}, fmt.Errorf("unsupported browser backend")
 	}
 
+	browserTimezone := strings.TrimSpace(p.BrowserTimezone)
+	if browserTimezone != "" && !timezonePattern.MatchString(browserTimezone) {
+		return Config{}, fmt.Errorf("browser timezone must be a name like Europe/Berlin, or auto")
+	}
+	browserLanguage := strings.TrimSpace(p.BrowserLanguage)
+	if browserLanguage != "" && !isAuto(browserLanguage) && browserpkg.AcceptLanguageFromLocale(browserLanguage) == "" {
+		return Config{}, fmt.Errorf("browser language must be a tag like de-DE, or auto")
+	}
+
 	cfg := base
 	cfg.Host = host
 	cfg.Port = p.Port
@@ -257,6 +277,8 @@ func (p settingsPayload) toConfig(base Config) (Config, error) {
 	cfg.ChromeForTestingURL = chromeForTestingURL
 	cfg.Headless = p.Headless
 	cfg.StartupUserAgent = strings.TrimSpace(p.StartupUserAgent)
+	cfg.BrowserTimezone = browserTimezone
+	cfg.BrowserLanguage = browserLanguage
 	cfg.LogLevel = logLevel
 	cfg.LogHTML = p.LogHTML
 	cfg.DisableMedia = p.DisableMedia

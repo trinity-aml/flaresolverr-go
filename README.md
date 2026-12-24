@@ -9,6 +9,11 @@ Go-порт [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) с со
 - `sessions.destroy`
 - `request.get`
 - `request.post`
+- `turnstile.solve` — токен Turnstile по ключу сайта, см. [Токены Turnstile](#токены-turnstile)
+- пересылка обычных HTTP-запросов через пройденную проверку, см. [Пересылка запросов](#пересылка-запросов)
+- кеш cookie пройденных проверок, см. [Кеш cookie](#кеш-cookie)
+- часовой пояс и язык браузера по стране прокси, см. [Часовой пояс и язык](#часовой-пояс-и-язык)
+- Docker-образ с проверкой работоспособности, см. [Docker](#docker)
 - постоянные browser-сессии
 - cookies, screenshot, `waitInSeconds`, `disableMedia`, `tabs_till_verify`
 - браузерный слой полностью на Go
@@ -55,10 +60,6 @@ Go-порт [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) с со
 локального Chrome из Chrome for Testing, `geckodriver` — последний релиз с GitHub. Оба кэшируются
 локально.
 
-**Ограничение geckodriver-бэкенда:** W3C proxy capabilities не передают логин/пароль, поэтому
-аутентифицированные прокси на нём не работают (в лог пишется предупреждение). Для них используйте
-`chromedriver` или `chromedp`.
-
 ## Зависимости
 
 - Go `1.26+`
@@ -94,6 +95,65 @@ curl -sS -X POST http://127.0.0.1:8191/v1 \
 ```bash
 curl -sS http://127.0.0.1:8191/api/settings
 ```
+
+## Docker
+
+```bash
+docker run -d --name flaresolverr -p 127.0.0.1:8191:8191 ghcr.io/trinity-aml/flaresolverr-go
+docker compose up -d                  # то же с compose.yaml из репозитория
+docker build -t flaresolverr-go .     # собрать самому
+```
+
+Внутри Chromium, драйвер и `Xvfb`; архитектуры — amd64 и arm64. Состояние видно в `docker ps`: `healthy`,
+если отвечает `/health`. Настройки задаются переменными окружения. Чтобы сохранялся `init.yaml`, подключи
+каталог к `/config`; он должен принадлежать пользователю с uid 1000.
+
+## Пересылка запросов
+
+Для программ, которым нужен обычный HTTP, а не `/v1`. Запрос с заголовком `x-hostname` уходит на указанный
+сайт с тем же методом, путём, заголовками и телом, а ответ возвращается как есть, в том числе файлы:
+
+```bash
+curl -H 'x-hostname: example.com' 'http://127.0.0.1:8191/any/path?page=2'
+```
+
+Браузер запускается, только если сайт ответил проверкой. Дальше запросы идут без него, с полученными cookie
+и user agent, пока сайт их принимает.
+
+| заголовок | значение |
+| --- | --- |
+| `x-hostname` | сайт: `example.com` или `http://example.com:8080`; без схемы — HTTPS |
+| `x-proxy` | прокси для этого запроса: `http://user:password@host:port`, `socks5://…`; иначе прокси из настроек |
+| `x-bypass-cache` | `true` — не использовать сохранённые cookie и пройти проверку заново |
+
+Тело запроса — до 32 МБ. Если проверка не пройдена или сайт недоступен, ответ — 502 с текстом ошибки в JSON.
+
+## Кеш cookie
+
+Cookie пройденных проверок хранятся в памяти 30 минут, отдельно для каждой пары «сайт и прокси». Пересылка
+пользуется ими всегда, а `/v1` — только с `"useCache": true` и без `session`. Вместе с `returnOnlyCookies`
+ответ приходит сразу, без браузера. Сохранение настроек очищает кеш.
+
+Такие cookie действуют только с тем же IP и тем же user agent, поэтому бери из ответа и `userAgent`.
+
+## Токены Turnstile
+
+`turnstile.solve` решает виджет по ключу сайта и возвращает токен в `solution.turnstile_token`:
+
+```bash
+curl -sS http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
+  --data '{"cmd":"turnstile.solve","url":"https://example.com/login","sitekey":"0x4AAAAAAA…"}'
+```
+
+`url` — страница, на которой стоит виджет: ключ привязан к имени сайта. `action` и `cdata` нужны, если их
+задаёт сама страница. Токен одноразовый и живёт пять минут.
+
+## Часовой пояс и язык
+
+Сайт видит часовой пояс и язык браузера и может сравнить их со страной IP. По умолчанию они системные. С
+`browser_timezone: auto` и `browser_language: auto` они подбираются по стране прокси, а без него — по стране
+самого компьютера; страну сообщает `www.cloudflare.com` через тот же прокси. Можно задать и явно:
+`Europe/Berlin`, `de-DE`. Если в стране несколько поясов, берётся самый населённый.
 
 ## Конфиг
 
@@ -152,6 +212,8 @@ curl -sS http://127.0.0.1:8191/api/settings
 - `DISABLE_MEDIA`
 - `LOG_HTML`
 - `STARTUP_USER_AGENT` — фиксированный UA для всех новых браузеров
+- `BROWSER_TIMEZONE`, `BROWSER_LANGUAGE` — `auto`, имя пояса и язык вроде `Europe/Berlin` и `de-DE`; пусто —
+  системные
 - `PROMETHEUS_ENABLED`
 - `PROMETHEUS_PORT`
 - `PROXY_URL`, `PROXY_USERNAME`, `PROXY_PASSWORD`
@@ -164,7 +226,7 @@ curl -sS http://127.0.0.1:8191/api/settings
 - `FLARESOLVERR_TMPDIR` — корень для временных каталогов (профили, user-data-dir, логи драйвера,
   proxy-расширение). Порядок выбора: `FLARESOLVERR_TMPDIR` → `XDG_RUNTIME_DIR` → `/dev/shm`
 - `DISPLAY` — если задан, переиспользуется вместо запуска своего `Xvfb`
-- `LANG` — пробрасывается в `--accept-lang` / `--lang`
+- `LANG` — пробрасывается в `--accept-lang` / `--lang`, если не задан `browser_language`
 
 ### Поля запроса `/v1`
 
@@ -174,6 +236,8 @@ curl -sS http://127.0.0.1:8191/api/settings
 - `session_ttl_minutes` — если сессия старше указанного TTL, браузер пересоздаётся на следующем
   запросе
 - `tabs_till_verify` — сколько раз нажать Tab перед активацией элемента челленджа
+- `useCache` — взять cookie уже пройденной проверки, см. [Кеш cookie](#кеш-cookie)
+- `sitekey`, `action`, `cdata` — для `turnstile.solve`
 
 ## Безопасность
 
@@ -192,6 +256,8 @@ curl -sS http://127.0.0.1:8191/api/settings
 - ограничивай доступ firewall'ом, reverse proxy ACL или VPN
 - при необходимости выноси UI только на внутренний интерфейс
 - учитывай, что `GET /api/settings` отдаёт пароль прокси в открытом виде
+- учитывай, что пересылка открывает каждому, у кого есть доступ к порту, любые адреса, доступные этому
+  компьютеру, включая локальную сеть
 
 ## Сборка
 
@@ -229,7 +295,8 @@ gofmt -l ./cmd ./server ./internal   # должно быть пусто
 
 Тесты покрывают чистую логику (конфиг, настройки, метрики, хелперы challenge-пайплайна) и
 `sessionStore` с подставным browser factory — браузер для них не нужен. Сам обход Cloudflare
-проверяется вручную против живого сайта.
+проверяется вручную против живого сайта. Docker-образ проверяет `.github/smoke-image.sh IMAGE` (для Podman —
+с `ENGINE=podman`, а собирать нужно с `--format docker`, иначе пропадёт проверка работоспособности).
 
 ## systemd
 

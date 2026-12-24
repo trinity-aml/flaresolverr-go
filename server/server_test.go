@@ -2,6 +2,7 @@ package flaresolverr
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -193,6 +194,44 @@ func TestV1RequestGetRejectsPostData(t *testing.T) {
 
 // The CSRF guard must reject the simple-request shape while leaving GET and
 // ordinary JSON clients working.
+// Forwarded requests must never reach our own routes, whatever their path: a
+// site may well have a /settings of its own.
+func TestARequestForAnotherSiteIsNeverOurs(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write([]byte(r.Method + " " + r.RequestURI))
+	}))
+	defer site.Close()
+	server := httptest.NewServer(newTestServer(t).Handler())
+	defer server.Close()
+
+	for _, path := range []string{"/", "/v1", "/health", "/api/settings", "/settings?a=%20b", "/a//b/../c%2Fd"} {
+		request, err := http.NewRequest(http.MethodPost, server.URL, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.URL.Opaque = path
+		request.Header.Set("x-hostname", site.URL)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusTeapot || string(body) != "POST "+path {
+			t.Errorf("%s came out as %d %q", path, response.StatusCode, body)
+		}
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/health", nil)
+	request.Header["X-Hostname"] = []string{""}
+	recorder := httptest.NewRecorder()
+	newTestServer(t).Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("an empty x-hostname gives %d, want 400", recorder.Code)
+	}
+}
+
 func TestSettingsAPIGuard(t *testing.T) {
 	handler := newTestServer(t).Handler()
 

@@ -158,3 +158,67 @@ jobs:
           fi
 
           gh release view "${TAG}" --json url --jq .url
+
+  image:
+    name: Image ${{ matrix.arch }}
+    needs: [resolve, verify]
+    # An image has no draft: whatever is pushed can be pulled.
+    if: ${{ !inputs.draft }}
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      IMAGE: ghcr.io/${{ github.repository }}:${{ needs.resolve.outputs.tag }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+
+      - name: Build
+        run: docker build --build-arg VERSION="${TAG}" -t "${IMAGE}" .
+
+      - name: Check the version was stamped
+        run: docker run --rm --entrypoint grep "${IMAGE}" -aqF -- "${TAG}" /usr/local/bin/flaresolverr
+
+      - name: Smoke test
+        run: .github/smoke-image.sh "${IMAGE}"
+
+      - name: Push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          docker login ghcr.io -u "${ACTOR}" --password-stdin <<< "${GH_TOKEN}"
+          docker push "${IMAGE}"
+
+  manifest:
+    name: Publish the image
+    # Only with both architectures there does the tag that people pull move.
+    needs: [resolve, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+      PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+      ACTOR: ${{ github.actor }}
+    steps:
+      - run: |
+          set -euo pipefail
+          docker login ghcr.io -u "${ACTOR}" --password-stdin <<< "${GH_TOKEN}"
+          tags=(-t "${IMAGE}:${TAG}")
+          [ "${PRERELEASE}" = "true" ] || tags+=(-t "${IMAGE}:latest")
+          docker buildx imagetools create "${tags[@]}" "${IMAGE}:${TAG}-amd64" "${IMAGE}:${TAG}-arm64"
+          docker buildx imagetools inspect "${IMAGE}:${TAG}"

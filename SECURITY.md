@@ -25,6 +25,8 @@ Recommended:
 - Downloaded driver archives are size-capped.
 - `/v1` accepts only `http` and `https` URLs, so `file://` and `chrome://` cannot be used to read
   local files or internal pages through the browser.
+- A browser cannot be made to forward requests from a foreign page: `x-hostname` is not a header that
+  a page may send elsewhere without a preflight, and preflights are not answered.
 - Request bodies are size-limited and the HTTP server has read/idle timeouts.
 
 ## Known limitations
@@ -34,8 +36,9 @@ Recommended:
 - There is no cap on the number of sessions or on `maxTimeout`. A caller that can reach `/v1` can
   exhaust host memory by creating browsers. Rate-limit in front of the service if the caller is not
   fully trusted.
-- The `geckodriver` backend cannot pass proxy credentials (a W3C protocol limitation); it logs a
-  warning and contacts the proxy unauthenticated.
+- Requests with the header `x-hostname` are forwarded to any host this machine can reach, the local
+  network and services on localhost included, and the answer is returned in full. `/v1` allows the
+  same with a browser. Whoever can reach the port can reach all of that.
 
 ## Reporting a vulnerability
 

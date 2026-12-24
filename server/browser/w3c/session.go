@@ -198,6 +198,15 @@ func (s *Session) Execute(ctx context.Context, script string, args ...any) (json
 	return raw, err
 }
 
+// Evaluate stores the JSON value of a JavaScript expression in out.
+func (s *Session) Evaluate(ctx context.Context, expression string, out any) error {
+	raw, err := s.Execute(ctx, expression)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
 func (s *Session) ExecuteString(ctx context.Context, script string) (string, error) {
 	raw, err := s.Execute(ctx, script)
 	if err != nil {

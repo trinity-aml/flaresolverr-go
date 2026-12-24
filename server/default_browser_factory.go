@@ -11,9 +11,36 @@ import (
 	webdriverbackend "github.com/trinity-aml/flaresolverr-go/server/browser/webdriver"
 )
 
-type defaultBrowserFactory struct{}
+type defaultBrowserFactory struct {
+	countries browserpkg.Countries
+}
 
-func (defaultBrowserFactory) New(ctx context.Context, cfg Config, proxy *Proxy) (browserClient, error) {
+// fitAddress sets the time zone and the language, those of the browser's address
+// if the config leaves them to it.
+func (f *defaultBrowserFactory) fitAddress(ctx context.Context, cfg Config, proxy *Proxy, browserCfg *browserpkg.Config) {
+	timezone, language := isAuto(cfg.BrowserTimezone), isAuto(cfg.BrowserLanguage)
+	if !timezone {
+		browserCfg.Timezone = strings.TrimSpace(cfg.BrowserTimezone)
+	}
+	if !language {
+		browserCfg.Language = browserpkg.AcceptLanguageFromLocale(cfg.BrowserLanguage)
+	}
+	if !timezone && !language {
+		return
+	}
+	country := f.countries.Of(ctx, proxy, cfg.Logger)
+	if country == nil {
+		return
+	}
+	if timezone {
+		browserCfg.Timezone = country.Timezone
+	}
+	if language {
+		browserCfg.Language = country.Language
+	}
+}
+
+func (f *defaultBrowserFactory) New(ctx context.Context, cfg Config, proxy *Proxy) (browserClient, error) {
 	cfg = cfg.withDefaults()
 	browserCfg := browserpkg.Config{
 		BrowserPath:         cfg.BrowserPath,
@@ -38,6 +65,7 @@ func (defaultBrowserFactory) New(ctx context.Context, cfg Config, proxy *Proxy) 
 
 	backend := resolveBrowserBackend(cfg)
 	cfg.Logger.Info("selected browser backend", "backend", backend)
+	f.fitAddress(ctx, cfg, proxy, &browserCfg)
 
 	switch backend {
 	case "geckodriver":

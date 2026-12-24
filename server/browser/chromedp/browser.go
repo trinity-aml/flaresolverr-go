@@ -3,6 +3,7 @@ package chromedpbackend
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -130,7 +131,7 @@ func NewChromedp(ctx context.Context, cfg Config, proxy *Proxy) (Client, error) 
 }
 
 func (b *chromedpBrowser) execAllocatorOptions(ctx context.Context) ([]chromedp.ExecAllocatorOption, error) {
-	env := os.Environ()
+	env := b.cfg.Environ()
 	effectiveHeadless, display, err := b.prepareHeadlessMode(ctx)
 	if err != nil {
 		return nil, err
@@ -196,7 +197,7 @@ func (b *chromedpBrowser) execAllocatorOptions(ctx context.Context) ([]chromedp.
 		opts = append(opts, chromedp.ExecPath(b.cfg.BrowserPath))
 	}
 	// Normalised, never the raw $LANG — see browser.AcceptLanguageFromLocale.
-	if lang := browserpkg.AcceptLanguageFromLocale(os.Getenv("LANG")); lang != "" {
+	if lang := b.cfg.LanguageTag(); lang != "" {
 		opts = append(opts, chromedp.Flag("accept-lang", lang))
 		opts = append(opts, chromedp.Flag("lang", lang))
 	}
@@ -248,8 +249,17 @@ func (b *chromedpBrowser) installStealth() error {
 		if (navigator.connection) {
 			safeDefine(navigator.connection, 'rtt', () => 100);
 		}
-		safeDefine(navigator, 'languages', () => navigator.languages && navigator.languages.length ? navigator.languages : ['en-US', 'en']);
-		safeDefine(navigator, 'plugins', () => navigator.plugins && navigator.plugins.length ? navigator.plugins : [1, 2, 3, 4, 5]);
+		// Read before anything is defined, and defined only if the browser has
+		// nothing to report. These getters used to read the very property they
+		// define, so a page got a RangeError where a real browser has a list.
+		const nativeLanguages = navigator.languages;
+		if (!nativeLanguages || !nativeLanguages.length) {
+			safeDefine(navigator, 'languages', () => ['en-US', 'en']);
+		}
+		const nativePlugins = navigator.plugins;
+		if (!nativePlugins || !nativePlugins.length) {
+			safeDefine(navigator, 'plugins', () => [1, 2, 3, 4, 5]);
+		}
 
 		window.chrome = window.chrome || {
 			app: {
@@ -378,7 +388,7 @@ func (b *chromedpBrowser) installStealth() error {
 			if err := emulation.SetFocusEmulationEnabled(true).Do(ctx); err != nil {
 				b.logger.Debug("focus emulation setup failed", "err", err)
 			}
-			if err := emulation.SetUserAgentOverride(overrideUA).WithAcceptLanguage(browserpkg.BrowserAcceptLanguage("en-US")).WithPlatform(runtime.GOOS).Do(ctx); err != nil {
+			if err := emulation.SetUserAgentOverride(overrideUA).WithAcceptLanguage(firstNonEmpty(b.cfg.LanguageTag(), "en-US")).WithPlatform(runtime.GOOS).Do(ctx); err != nil {
 				b.logger.Debug("user agent override failed", "err", err)
 				return nil
 			}
@@ -657,8 +667,8 @@ func (b *chromedpBrowser) ChallengePresent(ctx context.Context) (bool, error) {
 	return b.challengePresent(ctx)
 }
 
-func (b *chromedpBrowser) SolveChallenge(ctx context.Context) error {
-	return b.solveChallenge(ctx)
+func (b *chromedpBrowser) SolveChallenge(ctx context.Context, watch *browserpkg.ClearanceWatch) error {
+	return b.solveChallenge(ctx, watch)
 }
 
 func (b *chromedpBrowser) DocumentReady(ctx context.Context) (bool, error) {
@@ -683,6 +693,33 @@ func (b *chromedpBrowser) ApplyTurnstileToken(ctx context.Context, req Request, 
 	}
 	result.TurnstileToken = token
 	return nil
+}
+
+func (b *chromedpBrowser) Evaluate(ctx context.Context, expression string, out any) error {
+	var raw []byte
+	if err := chromedp.Run(ctx, chromedp.Evaluate(expression, &raw)); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func (b *chromedpBrowser) ClickWidget(ctx context.Context) error {
+	// This backend has no driver to tick the checkbox itself.
+	for _, p := range []point{{X: 120, Y: 180}, {X: 400, Y: 300}, {X: 620, Y: 280}, {X: 340, Y: 260}, {X: 200, Y: 320}} {
+		if err := chromedp.Run(ctx, chromedp.MouseEvent(input.MouseMoved, p.X, p.Y), chromedp.Sleep(40*time.Millisecond)); err != nil {
+			return err
+		}
+	}
+	frame, ok := b.challengeFrameTarget(ctx)
+	if !ok {
+		return nil
+	}
+	targets := []clickTarget{frame}
+	var mirrored bool
+	if err := b.Evaluate(ctx, browserpkg.RightToLeftScript, &mirrored); err == nil && mirrored {
+		browserpkg.MarkMirrored(targets)
+	}
+	return b.clickAt(ctx, clickPointsForTarget(targets[0])[0])
 }
 
 func (b *chromedpBrowser) PageLogger() Logger      { return b.logger }
@@ -727,7 +764,7 @@ func (b *chromedpBrowser) setCookies(ctx context.Context, rawURL string, cookies
 	return nil
 }
 
-func (b *chromedpBrowser) solveChallenge(ctx context.Context) error {
+func (b *chromedpBrowser) solveChallenge(ctx context.Context, watch *browserpkg.ClearanceWatch) error {
 	b.debugChallengeState(ctx, "challenge-detected")
 
 	attempt := 0
@@ -738,6 +775,9 @@ func (b *chromedpBrowser) solveChallenge(ctx context.Context) error {
 		}
 		if !found {
 			return nil
+		}
+		if watch.Settled(ctx) {
+			return browserpkg.ErrNoPageAfterChallenge
 		}
 
 		attempt++

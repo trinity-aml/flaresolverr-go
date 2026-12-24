@@ -301,7 +301,7 @@ func (b *webDriverBrowser) startDriver(ctx context.Context) error {
 	}
 	b.effectiveHeadless = effectiveHeadless
 
-	env := os.Environ()
+	env := b.cfg.Environ()
 	if display != "" {
 		env = appendWithEnv(env, "DISPLAY", display)
 	}
@@ -489,7 +489,7 @@ func (b *webDriverBrowser) chromeArgs() []string {
 	// and `--accept-lang=ru_RU.UTF-8` makes Chrome send
 	// `Accept-Language: ru_RU.UTF-8,ru_RU.UTF;q=0.9`, which no browser can
 	// produce. See browser.AcceptLanguageFromLocale for the measurements.
-	if lang := browserpkg.AcceptLanguageFromLocale(os.Getenv("LANG")); lang != "" {
+	if lang := b.cfg.LanguageTag(); lang != "" {
 		args = append(args, "--accept-lang="+lang, "--lang="+lang)
 	}
 	if ua := strings.TrimSpace(b.cfg.StartupUserAgent); ua != "" {
@@ -774,7 +774,7 @@ func (b *webDriverBrowser) installStealth(ctx context.Context) error {
 		"userAgent": overrideUA,
 		// Normalised: this value is also what `navigator.language` and
 		// `navigator.languages` report back to the page.
-		"acceptLanguage": browserpkg.BrowserAcceptLanguage("en-US"),
+		"acceptLanguage": firstNonEmpty(b.cfg.LanguageTag(), "en-US"),
 		"platform":       runtime.GOOS,
 	}); err != nil {
 		// Not fatal — the browser is still usable — but per the note above this
@@ -840,8 +840,8 @@ func (b *webDriverBrowser) ChallengePresent(ctx context.Context) (bool, error) {
 	return b.challengePresent(ctx)
 }
 
-func (b *webDriverBrowser) SolveChallenge(ctx context.Context) error {
-	return b.solveChallenge(ctx)
+func (b *webDriverBrowser) SolveChallenge(ctx context.Context, watch *browserpkg.ClearanceWatch) error {
+	return b.solveChallenge(ctx, watch)
 }
 
 func (b *webDriverBrowser) DocumentReady(ctx context.Context) (bool, error) {
@@ -864,6 +864,31 @@ func (b *webDriverBrowser) ApplyTurnstileToken(ctx context.Context, req Request,
 	return nil
 }
 
+func (b *webDriverBrowser) Evaluate(ctx context.Context, expression string, out any) error {
+	return b.sess.Evaluate(ctx, expression, out)
+}
+
+func (b *webDriverBrowser) ClickWidget(ctx context.Context) error {
+	if err := b.mouseWiggle(ctx); err != nil {
+		return err
+	}
+	clicked, diag := b.sess.ClickTurnstileCheckbox(ctx, b.logger)
+	b.logger.Debug("widget checkbox", "clicked", clicked, "diag", diag)
+	if clicked {
+		return nil
+	}
+	// A patched Chrome sometimes finds the checkbox and cannot click it.
+	frame, ok := b.challengeFrameTarget(ctx)
+	if !ok {
+		return nil
+	}
+	targets := []clickTarget{frame}
+	if mirrored, err := b.sess.ExecuteBool(ctx, browserpkg.RightToLeftScript); err == nil && mirrored {
+		browserpkg.MarkMirrored(targets)
+	}
+	return b.clickAt(ctx, clickPointsForTarget(targets[0])[0])
+}
+
 func (b *webDriverBrowser) PageLogger() Logger      { return b.logger }
 func (b *webDriverBrowser) LogHTMLConfigured() bool { return b.cfg.LogHTML }
 
@@ -877,7 +902,7 @@ func (b *webDriverBrowser) navigate(ctx context.Context, req Request) error {
 	return err
 }
 
-func (b *webDriverBrowser) solveChallenge(ctx context.Context) error {
+func (b *webDriverBrowser) solveChallenge(ctx context.Context, watch *browserpkg.ClearanceWatch) error {
 	b.debugChallengeState(ctx, "challenge-detected")
 
 	// Seed some mouse activity up front. CF Managed Challenge requires
@@ -899,6 +924,9 @@ func (b *webDriverBrowser) solveChallenge(ctx context.Context) error {
 		}
 		if !found {
 			return nil
+		}
+		if watch.Settled(ctx) {
+			return browserpkg.ErrNoPageAfterChallenge
 		}
 
 		attempt++
@@ -1311,10 +1339,6 @@ func (b *webDriverBrowser) waitChallengeGone(ctx context.Context, d time.Duratio
 	}
 }
 
-// challengeFrameSelector matches the cross-origin iframe Cloudflare serves the
-// Turnstile widget from.
-const challengeFrameSelector = `iframe[src*="challenges.cloudflare.com"]`
-
 func (b *webDriverBrowser) clickTargets(ctx context.Context) ([]clickTarget, error) {
 	raw, err := b.sess.Execute(ctx, browserpkg.ClickTargetsScript)
 	if err != nil {
@@ -1367,7 +1391,7 @@ func (b *webDriverBrowser) clickTargets(ctx context.Context) ([]clickTarget, err
 // may legitimately carry no widget at all, and a passive challenge must stay a
 // passive challenge rather than becoming an error.
 func (b *webDriverBrowser) challengeFrameTarget(ctx context.Context) (clickTarget, bool) {
-	frame, walked, err := b.sess.FindThroughShadowDOM(ctx, challengeFrameSelector)
+	frame, walked, err := b.sess.FindThroughShadowDOM(ctx, w3c.ChallengeFrameSelector)
 	if err != nil {
 		b.logger.Debug("shadow walk for the challenge frame failed", "walked", walked, "err", err)
 		return clickTarget{}, false

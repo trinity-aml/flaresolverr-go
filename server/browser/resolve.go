@@ -38,7 +38,9 @@ type Page interface {
 	Screenshot(ctx context.Context) (string, error)
 
 	ChallengePresent(ctx context.Context) (bool, error)
-	SolveChallenge(ctx context.Context) error
+	// SolveChallenge returns once the challenge is gone. It asks watch, which may
+	// be nil, on every round and gives up with ErrNoPageAfterChallenge.
+	SolveChallenge(ctx context.Context, watch *ClearanceWatch) error
 
 	// DocumentReady reports whether the page has finished parsing. It is a bare
 	// predicate on purpose: the polling budget is pipeline policy, so the loop
@@ -54,6 +56,12 @@ type Page interface {
 	// result.Cookies) when the caller asked for it. Backends differ materially
 	// here, so this stays a hook rather than shared code.
 	ApplyTurnstileToken(ctx context.Context, req Request, result *ChallengeResolutionResult) error
+
+	// Evaluate stores the JSON value of a JavaScript expression in out.
+	Evaluate(ctx context.Context, expression string, out any) error
+	// ClickWidget clicks the Turnstile widget of a page that is no challenge.
+	// Doing nothing because there is none yet is no error.
+	ClickWidget(ctx context.Context) error
 
 	PageLogger() Logger
 	// LogHTMLConfigured reports the backend's configured log_html, OR'd with
@@ -72,6 +80,12 @@ const (
 	// was going to be slow anyway.
 	documentReadyBudget = 10 * time.Second
 	documentReadyPoll   = 200 * time.Millisecond
+)
+
+// Clients match on these.
+const (
+	messageNotDetected = "Challenge not detected!"
+	messageSolved      = "Challenge solved!"
 )
 
 // awaitDocumentReady blocks until the page reports itself parsed, the budget
@@ -103,8 +117,14 @@ func awaitDocumentReady(ctx context.Context, p Page, logger Logger) {
 // challenge detect/solve → wait → snapshot → turnstile → HTML → screenshot.
 //
 // Callers hold the browser-level mutex; ResolvePage must not take it again.
+//
+// A request for a widget goes another way: see resolveWidget.
 func ResolvePage(ctx context.Context, p Page, req Request) (*ChallengeResolutionResult, string, error) {
 	logger := p.PageLogger()
+
+	if req.Widget != nil {
+		return resolveWidget(ctx, p, req)
+	}
 
 	if err := p.SetMediaBlocked(ctx, req.DisableMedia); err != nil {
 		logger.Debug("apply media block list failed", "err", err)
@@ -148,16 +168,23 @@ func ResolvePage(ctx context.Context, p Page, req Request) (*ChallengeResolution
 		}
 	}
 
-	message := "Challenge not detected!"
+	message := messageNotDetected
 	challengeFound, err := p.ChallengePresent(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("detect challenge: %w", err)
 	}
 	if challengeFound {
-		if err := p.SolveChallenge(ctx); err != nil {
-			return nil, "", fmt.Errorf("solve challenge: %w", err)
+		var watch *ClearanceWatch
+		if req.ReturnOnlyCookies {
+			watch = newClearanceWatch(ctx, p, req.URL)
 		}
-		message = "Challenge solved!"
+		if err := p.SolveChallenge(ctx, watch); err != nil {
+			if !watch.got(ctx) {
+				return nil, "", fmt.Errorf("solve challenge: %w", err)
+			}
+			logger.Debug("the challenge has passed, but there is no page behind it", "err", err)
+		}
+		message = messageSolved
 	}
 
 	// Clearing a challenge ends in a navigation to the real page, and the
@@ -234,4 +261,31 @@ func ResolvePage(ctx context.Context, p Page, req Request) (*ChallengeResolution
 	}
 
 	return result, message, nil
+}
+
+// resolveWidget brings back the token of a Turnstile widget. The page at req.URL
+// only lends its host.
+func resolveWidget(ctx context.Context, p Page, req Request) (*ChallengeResolutionResult, string, error) {
+	if err := p.SetMediaBlocked(ctx, false); err != nil {
+		p.PageLogger().Debug("clear media block list failed", "err", err)
+	}
+	token, err := widgetToken(ctx, p, req.URL, req.Widget)
+	if err != nil {
+		return nil, "", err
+	}
+	userAgent, err := p.PageUserAgent(ctx)
+	if err != nil {
+		return nil, "", fmt.Errorf("read user agent: %w", err)
+	}
+	cookies, err := p.PageCookies(ctx, req.URL)
+	if err != nil {
+		return nil, "", fmt.Errorf("read cookies: %w", err)
+	}
+	return &ChallengeResolutionResult{
+		URL:            req.URL,
+		Status:         200,
+		Cookies:        cookies,
+		UserAgent:      userAgent,
+		TurnstileToken: token,
+	}, messageSolved, nil
 }

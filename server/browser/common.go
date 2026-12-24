@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
 
 var headlessUserAgentRE = regexp.MustCompile(`(?i)HEADLESS`)
@@ -185,7 +189,7 @@ func ParseProxyURL(raw string) (scheme, hostPort string, err error) {
 	if host == "" || port == "" {
 		return "", "", fmt.Errorf("proxy url %q must include both host and port", raw)
 	}
-	return scheme, host + ":" + port, nil
+	return scheme, net.JoinHostPort(host, port), nil
 }
 
 // ValidateProxy reports whether a proxy configuration is one the backends can
@@ -737,6 +741,21 @@ func createTransientDirInPreferredRoot(prefix string) (string, error) {
 	return "", err
 }
 
+// HostName is the name of a URL's host as a browser reports it: in lower case,
+// and a name in another script in its xn-- form.
+func HostName(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	if strings.ContainsFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+			return ascii
+		}
+	}
+	return host
+}
+
 func normalizeHeaderValue(value any) string {
 	switch typed := value.(type) {
 	case nil:
@@ -1001,11 +1020,25 @@ func AcceptLanguageFromLocale(locale string) string {
 	return strings.Join(parts, "-")
 }
 
-// BrowserAcceptLanguage is AcceptLanguageFromLocale over $LANG, with the
-// caller's fallback when the environment says nothing usable.
-func BrowserAcceptLanguage(fallback string) string {
-	if tag := AcceptLanguageFromLocale(os.Getenv("LANG")); tag != "" {
+// LanguageTag is the language a browser should report, or "" for its own: the
+// configured one or else that of $LANG. Backends must not read $LANG themselves.
+func (c Config) LanguageTag() string {
+	if tag := AcceptLanguageFromLocale(c.Language); tag != "" {
 		return tag
 	}
-	return fallback
+	return AcceptLanguageFromLocale(os.Getenv("LANG"))
+}
+
+// Environ is the environment to start a browser or its driver with.
+func (c Config) Environ() []string {
+	env := os.Environ()
+	if c.Timezone != "" {
+		env = AppendWithEnv(env, "TZ", c.Timezone)
+	}
+	// Chrome takes the language of its interface from here, and Intl in a page
+	// follows that one, not --accept-lang.
+	if tag := AcceptLanguageFromLocale(c.Language); tag != "" {
+		env = AppendWithEnv(env, "LANGUAGE", strings.ReplaceAll(tag, "-", "_"))
+	}
+	return env
 }
